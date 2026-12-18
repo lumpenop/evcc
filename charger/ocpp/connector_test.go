@@ -775,3 +775,50 @@ func (suite *connTestSuite) TestErrorStatus() {
 		})
 	}
 }
+
+func (suite *connTestSuite) status(status core.ChargePointStatus) {
+	suite.clock.Add(time.Second)
+	_, err := suite.conn.OnStatusNotification(&core.StatusNotificationRequest{
+		ConnectorId: 1,
+		Status:      status,
+		ErrorCode:   core.NoError,
+		Timestamp:   types.NewDateTime(suite.clock.Now()),
+	})
+	suite.NoError(err)
+}
+
+// Phoenix Contact with MeterValueSendTotalEnergy=false reports meter totals in
+// Start/StopTransaction but session-relative MeterValues
+func (suite *connTestSuite) TestSessionEnergyRegister() {
+	suite.cp.sessionEnergy.Store(true)
+
+	chargedEnergy := func(expected float64, msg string) {
+		res, err := suite.conn.ChargedEnergy()
+		suite.NoError(err)
+		suite.Equal(expected, res, msg)
+	}
+
+	suite.status(core.ChargePointStatusAvailable)
+	suite.meterValues(energySample("8628", types.ReadingContextTrigger))
+	chargedEnergy(0, "previous session while unplugged")
+
+	suite.status(core.ChargePointStatusPreparing)
+	chargedEnergy(0, "previous session after plug-in")
+
+	suite.clock.Add(time.Second)
+	suite.startTransactionAt(suite.clock.Now(), 1788889)
+	chargedEnergy(0, "meterStart")
+
+	suite.clock.Add(time.Second)
+	suite.meterValues(energySample("0", types.ReadingContextTransactionBegin))
+	suite.clock.Add(time.Minute)
+	suite.meterValues(energySample("840", types.ReadingContextSamplePeriodic))
+	chargedEnergy(0.84, "session energy")
+
+	_, err := suite.conn.OnStopTransaction(&core.StopTransactionRequest{MeterStop: 1789729})
+	suite.NoError(err)
+	chargedEnergy(0.84, "meterStop")
+
+	suite.status(core.ChargePointStatusAvailable)
+	chargedEnergy(0, "unplugged")
+}

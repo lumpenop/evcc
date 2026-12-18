@@ -67,6 +67,12 @@ func (conn *Connector) OnStatusNotification(request *core.StatusNotificationRequ
 		conn.onStatusChange()
 	}
 
+	// a session-relative register still holds the previous session's energy until the next transaction starts
+	if applied && conn.cp.SessionEnergy() && prev != nil &&
+		prev.Status == core.ChargePointStatusAvailable && request.Status != core.ChargePointStatusAvailable {
+		conn.resetSessionEnergy(request.Timestamp)
+	}
+
 	// Available means cable unplugged and any prior transaction is stale
 	if applied && request.Status == core.ChargePointStatusAvailable {
 		conn.clearTransaction("Available status")
@@ -159,7 +165,7 @@ func (conn *Connector) OnMeterValues(request *core.MeterValuesRequest) (*core.Me
 
 					// a lifetime register is never zero, some chargers (Huawei) report 0 outside transactions.
 					// A total older than the meterStart baseline must not replace it.
-					if !isZeroEnergy(sample) && (!isTotal || !meterValue.Timestamp.Time.Before(conn.energyTimestamp)) {
+					if (!isZeroEnergy(sample) || conn.cp.SessionEnergy()) && (!isTotal || !meterValue.Timestamp.Time.Before(conn.energyTimestamp)) {
 						conn.measurements[key] = sample
 						if isTotal {
 							conn.energyTimestamp = meterValue.Timestamp.Time
@@ -202,7 +208,18 @@ func (conn *Connector) startTransaction(txnId int, request *core.StartTransactio
 	// a transaction started after the boot is fresh and must survive the first status
 	conn.rebooted = false
 
+	// meterStart is the meter total, not the session-relative register
+	if conn.cp.SessionEnergy() {
+		conn.resetSessionEnergy(request.Timestamp)
+		return
+	}
+
 	conn.setStartEnergy(request.MeterStart, request.Timestamp)
+}
+
+// resetSessionEnergy starts a session-relative energy register from zero
+func (conn *Connector) resetSessionEnergy(ts *types.DateTime) {
+	conn.setStartEnergy(0, ts)
 }
 
 // setStartEnergy takes meterStart as the authoritative energy register, even if it is lower
@@ -319,7 +336,10 @@ func (conn *Connector) OnStopTransaction(request *core.StopTransactionRequest) (
 	conn.idTag = ""
 	conn.stoppedTxnId = request.TransactionId
 
-	conn.updateEnergyRegister(float64(request.MeterStop))
+	// meterStop is the meter total, the session-relative register keeps the session's energy
+	if !conn.cp.SessionEnergy() {
+		conn.updateEnergyRegister(float64(request.MeterStop))
+	}
 
 	res := &core.StopTransactionConfirmation{
 		IdTagInfo: &types.IdTagInfo{

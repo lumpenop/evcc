@@ -406,6 +406,20 @@ func (conn *Connector) TotalEnergy() (float64, error) {
 	return 0, api.ErrNotAvailable
 }
 
+// ChargedEnergy returns the energy register of chargers counting it per transaction
+func (conn *Connector) ChargedEnergy() (float64, error) {
+	conn.mu.Lock()
+	unplugged := conn.status != nil && conn.status.Status == core.ChargePointStatusAvailable
+	conn.mu.Unlock()
+
+	// the register keeps the previous session's energy until the next transaction starts
+	if unplugged {
+		return 0, nil
+	}
+
+	return conn.TotalEnergy()
+}
+
 func (conn *Connector) Soc() (float64, error) {
 	if !conn.cp.Connected() {
 		return 0, api.ErrTimeout
